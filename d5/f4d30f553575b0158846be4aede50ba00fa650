@@ -1,0 +1,26 @@
+Program.cs
+  s_0492394efd0f09::t_f983fa8fbbcaf2 125-129
+  s_0492394efd0f09::t_5441de8e9c8f77 25,38,44-45,52,66-93,96,98-114
+  s_0492394efd0f09::t_d9f8f2af7929d1 381,383,391,604,606-617,621,625,636,648,655-676,681-683,687-705
+  s_0492394efd0f09::t_a8bb99f9caabae 706
+README.md
+  s_0492394efd0f09::t_ee6bb0c3ebdb73 5,15-18,56-80,208
+tests/ProjectNConfig.Tests.ps1
+  s_0492394efd0f09::t_4a71898a11487a 18
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.8",
+  "base_commit_sha": "d5f4d30f553575b0158846be4aede50ba00fa650",
+  "prompts": {},
+  "sessions": {
+    "s_0492394efd0f09": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_0e35474e5ffeKGk7Mx58tPpxhC",
+        "model": "unknown"
+      },
+      "human_author": "yangrui <yangrui@playorcas.com>"
+    }
+  }
+}
