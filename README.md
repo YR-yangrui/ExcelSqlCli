@@ -2,7 +2,7 @@
 
 ExcelSqlCli is a Windows command-line tool that treats a folder of Excel workbooks as a lightweight database.
 
-Each worksheet is treated as a table. The first row is the header row, and all following non-empty rows are data rows.
+Each worksheet is treated as a table. By default, row 1 is the header row, rows 1-3 are not treated as data, and data starts at row 4.
 
 ## Features
 
@@ -12,6 +12,10 @@ Each worksheet is treated as a table. The first row is the header row, and all f
 - Select, insert, update, and delete rows.
 - Join worksheets with `JOIN ... ON ...`.
 - Inspect available tables and columns.
+- Configure the header row and data start row.
+- Stop reading columns at the first empty header cell.
+- Ignore empty data rows.
+- Tolerate invalid cell values when possible and report warnings to stderr.
 - Ignore temporary Excel lock files named `~$*.xls*`.
 
 ## Requirements
@@ -48,6 +52,31 @@ Short options are also supported:
 ```powershell
 ExcelSqlCli -d "C:\Data" -q "select * from Users where Name = 'Tom'"
 ```
+
+## Reading Rules
+
+Default reading rules:
+
+- Header row: row `1`.
+- Data start row: row `4`.
+- Rows before the data start row are ignored as data.
+- Column width stops at the first empty header cell.
+- Empty data rows are ignored.
+- Invalid or unreadable cells are converted to empty strings when possible, with a warning printed to stderr.
+
+Customize the header row and data start row:
+
+```powershell
+ExcelSqlCli -d "C:\Data" -q "select * from Users" --header-row 1 --data-row 4
+```
+
+Use `--skip-rows` as a shortcut for setting the first data row:
+
+```powershell
+ExcelSqlCli -d "C:\Data" -q "select * from Users" --skip-rows 3
+```
+
+`--skip-rows 3` means the first 3 rows are not data and data starts at row 4.
 
 ## Table Names
 
@@ -176,3 +205,4 @@ The script covers:
 - `WHERE` supports one condition only.
 - Joins are equality inner joins only.
 - Workbook formatting and formulas are not the focus of this tool.
+- Invalid cells are reported as warnings and read as empty strings when they cannot be safely converted.

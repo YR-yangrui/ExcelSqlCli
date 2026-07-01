@@ -15,7 +15,7 @@ function Invoke-ExcelSql {
         [string]$Query
     )
 
-    $output = & dotnet run --project $ProjectPath -- -d $Folder -q $Query 2>&1
+    $output = & dotnet run --project $ProjectPath -- -d $Folder -q $Query --header-row 1 --data-row 4 2>&1
     if ($LASTEXITCODE -ne 0) {
         throw "命令失败：$Query`n$output"
     }

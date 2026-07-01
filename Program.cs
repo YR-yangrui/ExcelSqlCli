@@ -22,7 +22,7 @@ try
         return 1;
     }
 
-    var database = new ExcelDatabase(options.Folder);
+    var database = new ExcelDatabase(options.Folder, options.ReadOptions);
     var command = SqlParser.Parse(options.Sql);
     var result = database.Execute(command);
 
@@ -35,19 +35,21 @@ catch (Exception ex)
     return 1;
 }
 
-internal sealed record CliOptions(string? Folder, string? Sql, bool ShowHelp)
+internal sealed record CliOptions(string? Folder, string? Sql, bool ShowHelp, ExcelReadOptions ReadOptions)
 {
     public static CliOptions Parse(string[] args)
     {
         string? folder = null;
         string? sql = null;
+        var headerRow = 1;
+        var dataRow = 4;
 
         for (var i = 0; i < args.Length; i++)
         {
             var arg = args[i];
             if (arg is "-h" or "--help")
             {
-                return new CliOptions(null, null, true);
+                return new CliOptions(null, null, true, new ExcelReadOptions(headerRow, dataRow));
             }
 
             if ((arg is "-d" or "--dir") && i + 1 < args.Length)
@@ -61,10 +63,55 @@ internal sealed record CliOptions(string? Folder, string? Sql, bool ShowHelp)
                 sql = args[++i];
                 continue;
             }
+
+            if (arg is "--header-row" && i + 1 < args.Length)
+            {
+                headerRow = ParsePositiveRow(args[++i], "--header-row");
+                continue;
+            }
+
+            if (arg is "--data-row" && i + 1 < args.Length)
+            {
+                dataRow = ParsePositiveRow(args[++i], "--data-row");
+                continue;
+            }
+
+            if (arg is "--skip-rows" && i + 1 < args.Length)
+            {
+                dataRow = ParseNonNegativeCount(args[++i], "--skip-rows") + 1;
+                continue;
+            }
         }
 
-        return new CliOptions(folder, sql, false);
+        return new CliOptions(folder, sql, false, new ExcelReadOptions(headerRow, dataRow));
     }
+
+    private static int ParsePositiveRow(string value, string option)
+    {
+        if (!int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var row) || row < 1)
+        {
+            throw new InvalidOperationException($"{option} 必须是大于等于 1 的行号。");
+        }
+
+        return row;
+    }
+
+    private static int ParseNonNegativeCount(string value, string option)
+    {
+        if (!int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var count) || count < 0)
+        {
+            throw new InvalidOperationException($"{option} 必须是大于等于 0 的行数。");
+        }
+
+        return count;
+    }
+}
+
+internal sealed record ExcelReadOptions(int HeaderRowNumber, int DataStartRowNumber)
+{
+    public int HeaderRowIndex => HeaderRowNumber - 1;
+
+    public int DataStartRowIndex => DataStartRowNumber - 1;
 }
 
 internal static class Usage
@@ -75,6 +122,11 @@ internal static class Usage
         Console.WriteLine();
         Console.WriteLine("用法：");
         Console.WriteLine("  ExcelSqlCli --dir <Excel文件夹> --query \"<SQL-like语句>\"");
+        Console.WriteLine("  ExcelSqlCli --dir <Excel文件夹> --query \"<SQL-like语句>\" --header-row 1 --data-row 4");
+        Console.WriteLine();
+        Console.WriteLine("读取规则：");
+        Console.WriteLine("  默认第 1 行为表头，第 4 行开始为数据；可用 --header-row / --data-row / --skip-rows 调整。");
+        Console.WriteLine("  表头遇到第一个空列即停止列宽；数据空行会被忽略。");
         Console.WriteLine();
         Console.WriteLine("表名：");
         Console.WriteLine("  sheetName                  匹配唯一工作表名");
@@ -326,8 +378,9 @@ internal static partial class SqlParser
 internal sealed class ExcelDatabase
 {
     private readonly string folder;
+    private readonly ExcelReadOptions readOptions;
 
-    public ExcelDatabase(string folder)
+    public ExcelDatabase(string folder, ExcelReadOptions readOptions)
     {
         if (!Directory.Exists(folder))
         {
@@ -335,6 +388,7 @@ internal sealed class ExcelDatabase
         }
 
         this.folder = folder;
+        this.readOptions = readOptions;
     }
 
     public ExecutionResult Execute(SqlCommand command)
@@ -547,21 +601,28 @@ internal sealed class ExcelDatabase
         }
     }
 
-    private static RowSet ReadRows(ISheet sheet)
+    private RowSet ReadRows(ISheet sheet)
     {
-        var headerRow = sheet.GetRow(0) ?? throw new InvalidOperationException($"工作表 {sheet.SheetName} 缺少首行表头。");
-        var headers = Enumerable.Range(0, headerRow.LastCellNum)
-            .Select(i => GetCellText(headerRow.GetCell(i)))
-            .Where(x => !string.IsNullOrWhiteSpace(x))
-            .ToList();
+        var headerRow = sheet.GetRow(readOptions.HeaderRowIndex) ?? throw new InvalidOperationException($"工作表 {sheet.SheetName} 缺少第 {readOptions.HeaderRowNumber} 行表头。");
+        var headers = new List<string>();
+        for (var columnIndex = 0; columnIndex < headerRow.LastCellNum; columnIndex++)
+        {
+            var header = GetCellText(headerRow.GetCell(columnIndex), sheet, readOptions.HeaderRowIndex, columnIndex).Trim();
+            if (string.IsNullOrWhiteSpace(header))
+            {
+                break;
+            }
+
+            headers.Add(header);
+        }
 
         if (headers.Count == 0)
         {
-            throw new InvalidOperationException($"工作表 {sheet.SheetName} 的首行没有有效表头。");
+            throw new InvalidOperationException($"工作表 {sheet.SheetName} 的第 {readOptions.HeaderRowNumber} 行没有有效表头。");
         }
 
         var rows = new List<RowData>();
-        for (var rowIndex = 1; rowIndex <= sheet.LastRowNum; rowIndex++)
+        for (var rowIndex = readOptions.DataStartRowIndex; rowIndex <= sheet.LastRowNum; rowIndex++)
         {
             var row = sheet.GetRow(rowIndex);
             if (row is null)
@@ -572,7 +633,7 @@ internal sealed class ExcelDatabase
             var values = headers.ToDictionary(header => header, header => string.Empty, StringComparer.OrdinalIgnoreCase);
             for (var columnIndex = 0; columnIndex < headers.Count; columnIndex++)
             {
-                values[headers[columnIndex]] = GetCellText(row.GetCell(columnIndex));
+                values[headers[columnIndex]] = GetCellText(row.GetCell(columnIndex), sheet, rowIndex, columnIndex);
             }
 
             if (values.Values.Any(value => !string.IsNullOrWhiteSpace(value)))
@@ -584,21 +645,63 @@ internal sealed class ExcelDatabase
         return new RowSet(headers, rows);
     }
 
-    private static string GetCellText(ICell? cell)
+    private static string GetCellText(ICell? cell, ISheet sheet, int rowIndex, int columnIndex)
     {
         if (cell is null)
         {
             return string.Empty;
         }
 
-        return cell.CellType switch
+        try
+        {
+            return cell.CellType switch
+            {
+                CellType.Numeric when DateUtil.IsCellDateFormatted(cell) => cell.DateCellValue?.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) ?? string.Empty,
+                CellType.Numeric => cell.NumericCellValue.ToString(CultureInfo.InvariantCulture),
+                CellType.Boolean => cell.BooleanCellValue ? "true" : "false",
+                CellType.Formula => ReadFormulaCell(cell),
+                CellType.Error => WarnInvalidCell(sheet, rowIndex, columnIndex, $"错误单元格：{cell.ErrorCellValue}"),
+                CellType.Blank => string.Empty,
+                _ => cell.ToString()?.Trim() ?? string.Empty
+            };
+        }
+        catch (Exception ex)
+        {
+            return WarnInvalidCell(sheet, rowIndex, columnIndex, ex.Message);
+        }
+    }
+
+    private static string ReadFormulaCell(ICell cell)
+    {
+        return cell.CachedFormulaResultType switch
         {
             CellType.Numeric when DateUtil.IsCellDateFormatted(cell) => cell.DateCellValue?.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) ?? string.Empty,
             CellType.Numeric => cell.NumericCellValue.ToString(CultureInfo.InvariantCulture),
             CellType.Boolean => cell.BooleanCellValue ? "true" : "false",
-            CellType.Formula => cell.ToString() ?? string.Empty,
-            _ => cell.StringCellValue?.Trim() ?? string.Empty
+            CellType.String => cell.StringCellValue?.Trim() ?? string.Empty,
+            CellType.Error => string.Empty,
+            _ => cell.ToString()?.Trim() ?? string.Empty
         };
+    }
+
+    private static string WarnInvalidCell(ISheet sheet, int rowIndex, int columnIndex, string reason)
+    {
+        Console.Error.WriteLine($"警告：工作表 {sheet.SheetName} 单元格 {ToCellAddress(rowIndex, columnIndex)} 数据无法按原类型读取，已按空值处理。原因：{reason}");
+        return string.Empty;
+    }
+
+    private static string ToCellAddress(int rowIndex, int columnIndex)
+    {
+        var dividend = columnIndex + 1;
+        var columnName = new StringBuilder();
+        while (dividend > 0)
+        {
+            var modulo = (dividend - 1) % 26;
+            columnName.Insert(0, (char)('A' + modulo));
+            dividend = (dividend - modulo) / 26;
+        }
+
+        return $"{columnName}{rowIndex + 1}";
     }
 
     private static WorkbookPackage OpenWorkbook(string path, FileAccess access)
