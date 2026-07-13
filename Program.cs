@@ -210,7 +210,9 @@ internal static partial class SqlParser
 
         if (SelectRegex().Match(sql) is { Success: true } selectMatch)
         {
-            var columns = SplitCsv(selectMatch.Groups["columns"].Value);
+            var columns = SplitCsv(selectMatch.Groups["columns"].Value)
+                .Select(UnquoteIdentifier)
+                .ToList();
             var (from, joins) = ParseFrom(selectMatch.Groups["from"].Value);
             return new SelectCommand(
                 from,
@@ -282,7 +284,7 @@ internal static partial class SqlParser
         return SplitCsv(text)
             .Select(part => AssignmentRegex().Match(part))
             .Select(match => match.Success
-                ? new KeyValuePair<string, string>(match.Groups["column"].Value.Trim(), Unquote(match.Groups["value"].Value.Trim()))
+                ? new KeyValuePair<string, string>(UnquoteIdentifier(match.Groups["column"].Value), Unquote(match.Groups["value"].Value.Trim()))
                 : throw new InvalidOperationException($"无法识别 SET 片段：{match.Value}"))
             .ToDictionary(x => x.Key, x => x.Value, StringComparer.OrdinalIgnoreCase);
     }
@@ -300,7 +302,7 @@ internal static partial class SqlParser
             throw new InvalidOperationException("WHERE 目前仅支持单个条件，例如：where Id = 1。");
         }
 
-        return new Filter(match.Groups["column"].Value.Trim(), match.Groups["operator"].Value, Unquote(match.Groups["value"].Value.Trim()));
+        return new Filter(UnquoteIdentifier(match.Groups["column"].Value), match.Groups["operator"].Value, Unquote(match.Groups["value"].Value.Trim()));
     }
 
     private static IReadOnlyList<string> SplitCsv(string text)
@@ -347,6 +349,23 @@ internal static partial class SqlParser
         return value;
     }
 
+    private static string UnquoteIdentifier(string value)
+    {
+        var trimmed = value.Trim();
+        var bracketStart = trimmed.IndexOf('[');
+        if (bracketStart >= 0
+            && trimmed.EndsWith(']')
+            && (bracketStart == 0 || trimmed[bracketStart - 1] == '.'))
+        {
+            // 同时支持 [列名] 和 alias.[列名]；方括号内的 ]] 表示列名中的单个 ]。
+            var prefix = trimmed[..bracketStart];
+            var identifier = trimmed[(bracketStart + 1)..^1].Replace("]]", "]");
+            return prefix + identifier;
+        }
+
+        return trimmed;
+    }
+
     [GeneratedRegex(@"^select\s+(?<columns>.+?)\s+from\s+(?<from>.+?)(?:\s+where\s+(?<where>.+))?$", RegexOptions.IgnoreCase)]
     private static partial Regex SelectRegex();
 
@@ -356,22 +375,24 @@ internal static partial class SqlParser
     [GeneratedRegex(@"^show\s+tables$", RegexOptions.IgnoreCase)]
     private static partial Regex ShowTablesRegex();
 
-    [GeneratedRegex(@"^describe\s+(?<table>[\w. -]+)$", RegexOptions.IgnoreCase)]
+    // Excel 表名可以包含全角括号等 Unicode 符号；这里只按语句边界截取，具体名称交给 ResolveTable 精确匹配。
+    [GeneratedRegex(@"^describe\s+(?<table>.+)$", RegexOptions.IgnoreCase)]
     private static partial Regex DescribeRegex();
 
-    [GeneratedRegex(@"^insert\s+into\s+(?<table>[\w. -]+)\s*\((?<columns>.+?)\)\s*values\s*\((?<values>.+?)\)$", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^insert\s+into\s+(?<table>.+?)\s*\((?<columns>[^()]*)\)\s*values\s*\((?<values>.+?)\)$", RegexOptions.IgnoreCase)]
     private static partial Regex InsertRegex();
 
-    [GeneratedRegex(@"^update\s+(?<table>[\w. -]+)\s+set\s+(?<set>.+?)(?:\s+where\s+(?<where>.+))?$", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^update\s+(?<table>.+?)\s+set\s+(?<set>.+?)(?:\s+where\s+(?<where>.+))?$", RegexOptions.IgnoreCase)]
     private static partial Regex UpdateRegex();
 
-    [GeneratedRegex(@"^delete\s+from\s+(?<table>[\w. -]+)(?:\s+where\s+(?<where>.+))?$", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^delete\s+from\s+(?<table>.+?)(?:\s+where\s+(?<where>.+))?$", RegexOptions.IgnoreCase)]
     private static partial Regex DeleteRegex();
 
-    [GeneratedRegex(@"^(?<column>[\w -]+)\s*=\s*(?<value>.+)$", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^(?<column>.+?)\s*=\s*(?<value>.+)$", RegexOptions.IgnoreCase)]
     private static partial Regex AssignmentRegex();
 
-    [GeneratedRegex(@"^(?<column>[\w. -]+)\s*(?<operator>=|!=|<>|>=|<=|>|<)\s*(?<value>.+)$", RegexOptions.IgnoreCase)]
+    // 列名由比较运算符划定边界，允许 [系统/玩法 ID] 这类 Excel 特殊表头。
+    [GeneratedRegex(@"^(?<column>.+?)\s*(?<operator>!=|<>|>=|<=|=|>|<)\s*(?<value>.+)$", RegexOptions.IgnoreCase)]
     private static partial Regex WhereRegex();
 }
 
@@ -587,9 +608,23 @@ internal sealed class ExcelDatabase
 
     private IEnumerable<ExcelTable> GetTables()
     {
-        return Directory.EnumerateFiles(folder, "*.xls*", SearchOption.AllDirectories)
-            .Where(path => !Path.GetFileName(path).StartsWith("~$", StringComparison.Ordinal))
+        return Directory.EnumerateFiles(folder, "*.*", SearchOption.AllDirectories)
+            .Where(IsSupportedExcelWorkbook)
             .SelectMany(ReadTableNames);
+    }
+
+    private static bool IsSupportedExcelWorkbook(string path)
+    {
+        var fileName = Path.GetFileName(path);
+        if (fileName.StartsWith("~$", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var extension = Path.GetExtension(path);
+        // Unity projects keep .xlsx.meta sidecar files beside configs; match the final extension exactly before opening.
+        return extension.Equals(".xls", StringComparison.OrdinalIgnoreCase)
+            || extension.Equals(".xlsx", StringComparison.OrdinalIgnoreCase);
     }
 
     private static IEnumerable<ExcelTable> ReadTableNames(string path)
@@ -603,11 +638,13 @@ internal sealed class ExcelDatabase
 
     private RowSet ReadRows(ISheet sheet)
     {
+        // 工作簿中的公式缓存可能过期；每次读取工作表复用一个求值器，确保公式链按当前单元格计算。
+        var formulaEvaluator = sheet.Workbook.GetCreationHelper().CreateFormulaEvaluator();
         var headerRow = sheet.GetRow(readOptions.HeaderRowIndex) ?? throw new InvalidOperationException($"工作表 {sheet.SheetName} 缺少第 {readOptions.HeaderRowNumber} 行表头。");
         var headers = new List<string>();
         for (var columnIndex = 0; columnIndex < headerRow.LastCellNum; columnIndex++)
         {
-            var header = GetCellText(headerRow.GetCell(columnIndex), sheet, readOptions.HeaderRowIndex, columnIndex).Trim();
+            var header = GetCellText(headerRow.GetCell(columnIndex), sheet, readOptions.HeaderRowIndex, columnIndex, formulaEvaluator).Trim();
             if (string.IsNullOrWhiteSpace(header))
             {
                 break;
@@ -633,7 +670,7 @@ internal sealed class ExcelDatabase
             var values = headers.ToDictionary(header => header, header => string.Empty, StringComparer.OrdinalIgnoreCase);
             for (var columnIndex = 0; columnIndex < headers.Count; columnIndex++)
             {
-                values[headers[columnIndex]] = GetCellText(row.GetCell(columnIndex), sheet, rowIndex, columnIndex);
+                values[headers[columnIndex]] = GetCellText(row.GetCell(columnIndex), sheet, rowIndex, columnIndex, formulaEvaluator);
             }
 
             if (values.Values.Any(value => !string.IsNullOrWhiteSpace(value)))
@@ -645,7 +682,7 @@ internal sealed class ExcelDatabase
         return new RowSet(headers, rows);
     }
 
-    private static string GetCellText(ICell? cell, ISheet sheet, int rowIndex, int columnIndex)
+    private static string GetCellText(ICell? cell, ISheet sheet, int rowIndex, int columnIndex, IFormulaEvaluator formulaEvaluator)
     {
         if (cell is null)
         {
@@ -659,7 +696,7 @@ internal sealed class ExcelDatabase
                 CellType.Numeric when DateUtil.IsCellDateFormatted(cell) => cell.DateCellValue?.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) ?? string.Empty,
                 CellType.Numeric => cell.NumericCellValue.ToString(CultureInfo.InvariantCulture),
                 CellType.Boolean => cell.BooleanCellValue ? "true" : "false",
-                CellType.Formula => ReadFormulaCell(cell),
+                CellType.Formula => ReadFormulaCell(cell, formulaEvaluator),
                 CellType.Error => WarnInvalidCell(sheet, rowIndex, columnIndex, $"错误单元格：{cell.ErrorCellValue}"),
                 CellType.Blank => string.Empty,
                 _ => cell.ToString()?.Trim() ?? string.Empty
@@ -671,16 +708,22 @@ internal sealed class ExcelDatabase
         }
     }
 
-    private static string ReadFormulaCell(ICell cell)
+    private static string ReadFormulaCell(ICell cell, IFormulaEvaluator formulaEvaluator)
     {
-        return cell.CachedFormulaResultType switch
+        var value = formulaEvaluator.Evaluate(cell);
+        if (value is null)
         {
-            CellType.Numeric when DateUtil.IsCellDateFormatted(cell) => cell.DateCellValue?.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) ?? string.Empty,
-            CellType.Numeric => cell.NumericCellValue.ToString(CultureInfo.InvariantCulture),
-            CellType.Boolean => cell.BooleanCellValue ? "true" : "false",
-            CellType.String => cell.StringCellValue?.Trim() ?? string.Empty,
+            return string.Empty;
+        }
+
+        return value.CellType switch
+        {
+            CellType.Numeric when DateUtil.IsCellDateFormatted(cell) => DateUtil.GetJavaDate(value.NumberValue).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture),
+            CellType.Numeric => value.NumberValue.ToString(CultureInfo.InvariantCulture),
+            CellType.Boolean => value.BooleanValue ? "true" : "false",
+            CellType.String => value.StringValue?.Trim() ?? string.Empty,
             CellType.Error => string.Empty,
-            _ => cell.ToString()?.Trim() ?? string.Empty
+            _ => string.Empty
         };
     }
 

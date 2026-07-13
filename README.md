@@ -17,6 +17,7 @@ Each worksheet is treated as a table. By default, row 1 is the header row, rows 
 - Ignore empty data rows.
 - Tolerate invalid cell values when possible and report warnings to stderr.
 - Ignore temporary Excel lock files named `~$*.xls*`.
+- Ignore Unity sidecar files such as `*.xlsx.meta` when scanning project config folders.
 
 ## Requirements
 
@@ -94,6 +95,12 @@ select * from Sales.Users
 
 The file name does not include the extension.
 
+Unicode symbols supported by Excel sheet names can be used directly, including full-width parentheses:
+
+```sql
+describe Data上报事件.系统ID及活跃事件描述表（joytycoon）
+```
+
 ## Inspect Tables
 
 List all discovered worksheets:
@@ -128,6 +135,16 @@ select * from Sales.Users where Amount >= 100
 - `<=`
 
 Numeric values are compared as numbers when possible. Otherwise, values are compared as case-insensitive strings.
+
+Wrap column names containing spaces or symbols in square brackets:
+
+```sql
+select [系统/玩法 ID], [系统/玩法 名称]
+from 系统ID及活跃事件描述表（joytycoon）
+where [系统/玩法 ID] = 11
+```
+
+Formula cells are evaluated when a worksheet is read, rather than relying on potentially stale cached values stored in the workbook.
 
 ## Join
 

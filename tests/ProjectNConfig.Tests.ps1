@@ -68,6 +68,19 @@ if (-not (Test-Path -LiteralPath $ConfigPath)) {
 $tables = Invoke-ExcelSql -Folder $ConfigPath -Query "show tables"
 Assert-Contains -Text $tables -Expected "ItemConfig.GameItemConfig" -CaseName "scan tables recursively"
 
+$metaRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("ExcelSqlCliMetaTests_" + [Guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $metaRoot | Out-Null
+
+try {
+    # Unity 会为 Excel 配置生成 .meta 旁路文件，扫描时必须忽略，不能交给 NPOI 当 workbook 打开。
+    Set-Content -LiteralPath (Join-Path $metaRoot "Ignored.xlsx.meta") -Value "fileFormatVersion: 2" -Encoding UTF8
+    $metaTables = Invoke-ExcelSql -Folder $metaRoot -Query "show tables"
+    Assert-NotContains -Text $metaTables -Unexpected "Ignored" -CaseName "ignore unity excel meta files"
+}
+finally {
+    Remove-Item -LiteralPath $metaRoot -Recurse -Force -ErrorAction SilentlyContinue
+}
+
 $describe = Invoke-ExcelSql -Folder $ConfigPath -Query "describe ItemConfig.GameItemConfig"
 Assert-Contains -Text $describe -Expected "Name" -CaseName "describe config columns"
 
