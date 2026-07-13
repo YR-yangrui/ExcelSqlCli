@@ -1,0 +1,32 @@
+README.md
+  s_3da2bb6f2d55f2::t_255aaec2d59201 20
+  s_5174995fa3bf03::t_36b31681de1073 98-103,139-148
+Program.cs
+  s_5174995fa3bf03::t_1ea1b928e407f2 213-215,287,305,352-368,378-379,382,385,388,391,394-395,611-612,616-629,641-642,647,673,685,699,711,713-719,721-724,726
+tests/ProjectNConfig.Tests.ps1
+  s_3da2bb6f2d55f2::t_0ca5f357a6626f 71-83
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.13",
+  "base_commit_sha": "798785e94486f2a4972cb59dba01f7f70bdc11ff",
+  "prompts": {},
+  "sessions": {
+    "s_3da2bb6f2d55f2": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "019f2699-7ea3-7bc2-9033-663013b32fc9",
+        "model": "gpt-5.5"
+      },
+      "human_author": "yangrui <yangrui@playorcas.com>"
+    },
+    "s_5174995fa3bf03": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "019f4b00-610e-7623-9834-9436e373f0ae",
+        "model": "unknown"
+      },
+      "human_author": "yangrui <yangrui@playorcas.com>"
+    }
+  }
+}
