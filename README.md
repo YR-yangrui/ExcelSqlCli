@@ -122,6 +122,8 @@ describe ItemConfig.GameItemConfig
 select * from Users
 select Id, Name from Users where Name = 'Tom'
 select * from Sales.Users where Amount >= 100
+select * from Users where Name like 'Tom%'
+select Id, Name from Users where Name like 'Tom%' order by Id desc, Name asc
 ```
 
 `WHERE` currently supports a single condition with these operators:
@@ -133,8 +135,11 @@ select * from Sales.Users where Amount >= 100
 - `>=`
 - `<`
 - `<=`
+- `LIKE`（`%` 匹配任意长度文本，`_` 匹配单个字符）
 
 Numeric values are compared as numbers when possible. Otherwise, values are compared as case-insensitive strings.
+
+`ORDER BY` is available for `SELECT` after the optional `WHERE` clause. Separate multiple fields with commas; use `ASC` (the default) or `DESC` for each field. Sorting occurs before selecting output columns, so the sort field does not need to appear in `SELECT`.
 
 Wrap column names containing spaces or symbols in square brackets:
 
@@ -168,9 +173,14 @@ Notes:
 
 ```sql
 insert into Users (Id, Name, Age) values (1, 'Tom', 18)
+insert into Users (Id, Name, Age) values (2, 'Jerry', 20) at row 4
 ```
 
 Columns must already exist in the header row.
+
+Use the optional `AT ROW <row number>` clause to insert at a specific Excel row. Existing rows at and below that position are shifted down. The row number cannot be before the configured data start row or after the current append position. Without `AT ROW`, the row is appended as before.
+
+Each inserted cell inherits the style of the nearest existing data cell in the same column, including its horizontal and vertical alignment. When inserting at a specific row, the original cell shifted below that row is preferred; when appending, the previous data cell is used. If the column has no existing data cell, the header cell provides the fallback style.
 
 ## Update
 
@@ -213,6 +223,7 @@ The script covers:
 - Recursive table scanning.
 - Table description.
 - Basic `SELECT`.
+- `LIKE` filtering and `ORDER BY` sorting.
 - `JOIN` between item config and sprite config.
 - `INSERT`, `UPDATE`, and `DELETE` against a temporary workbook copy.
 

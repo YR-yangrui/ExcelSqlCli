@@ -51,6 +51,23 @@ function Assert-NotContains {
     Write-Host "[PASS] $CaseName"
 }
 
+function Assert-Before {
+    param(
+        [string]$Text,
+        [string]$First,
+        [string]$Second,
+        [string]$CaseName
+    )
+
+    $firstIndex = $Text.IndexOf($First, [StringComparison]::Ordinal)
+    $secondIndex = $Text.IndexOf($Second, [StringComparison]::Ordinal)
+    if ($firstIndex -lt 0 -or $secondIndex -lt 0 -or $firstIndex -ge $secondIndex) {
+        throw "[$CaseName] expected '$First' before '$Second'`nOutput:`n$Text"
+    }
+
+    Write-Host "[PASS] $CaseName"
+}
+
 if ([string]::IsNullOrWhiteSpace($ConfigPath)) {
     $localProjectNConfig = "E:\Projects\ProjectN-Config\Origin\TestConfig"
     if (Test-Path -LiteralPath $localProjectNConfig) {
@@ -87,6 +104,12 @@ Assert-Contains -Text $describe -Expected "Name" -CaseName "describe config colu
 $select = Invoke-ExcelSql -Folder $ConfigPath -Query "select ID, Name, Type from ItemConfig.GameItemConfig where ID = 1"
 Assert-Contains -Text $select -Expected "HalfStack" -CaseName "select real config row"
 
+$likePrefixSelect = Invoke-ExcelSql -Folder $ConfigPath -Query "select ID, Name from ItemConfig.GameItemConfig where Name like 'half%'"
+Assert-Contains -Text $likePrefixSelect -Expected "HalfStack" -CaseName "select with LIKE prefix wildcard"
+
+$likeSingleCharacterSelect = Invoke-ExcelSql -Folder $ConfigPath -Query "select ID, Name from ItemConfig.GameItemConfig where Name LIKE 'H_lfStack'"
+Assert-Contains -Text $likeSingleCharacterSelect -Expected "HalfStack" -CaseName "select with LIKE single-character wildcard"
+
 $join = Invoke-ExcelSql -Folder $ConfigPath -Query "select i.ID, i.Name, s.Sprite from ItemConfig.GameItemConfig i join ItemSpriteConfig.GameItemSpriteConfig s on i.ID = s.ID where i.ID = 1"
 Assert-Contains -Text $join -Expected "Pnl_qipan_banzhegai" -CaseName "join real config tables"
 
@@ -97,9 +120,16 @@ try {
     # 修改类测试只复制必要的 Excel，保护 ProjectN-Config 原始配置不被测试污染。
     Copy-Item -LiteralPath (Join-Path $ConfigPath "Map\ItemConfig.xlsx") -Destination $tempRoot
 
+    Invoke-ExcelSql -Folder $tempRoot -Query "insert into ItemConfig.GameItemConfig (ID, Name) values (999998, 'CliInsertedAtRow') at row 4" | Out-Null
+    $positionedInsertSelect = Invoke-ExcelSql -Folder $tempRoot -Query "select ID, Name from ItemConfig.GameItemConfig"
+    Assert-Before -Text $positionedInsertSelect -First "CliInsertedAtRow" -Second "HalfStack" -CaseName "insert at specified excel row"
+
     Invoke-ExcelSql -Folder $tempRoot -Query "insert into ItemConfig.GameItemConfig (ID, Name, Desc, Type, SubType, ChainConfig, Level, Hp, Moveable, Obstacle, Size, MapId, Prefab, PrizeBase) values (999999, 'CliTest', 'CliTestDesc', 'TestType', '', '', 1, 1, true, false, 1, 1, '', '')" | Out-Null
     $insertedSelect = Invoke-ExcelSql -Folder $tempRoot -Query "select ID, Name from ItemConfig.GameItemConfig where ID = 999999"
     Assert-Contains -Text $insertedSelect -Expected "CliTest" -CaseName "insert temp copy row"
+
+    $orderedSelect = Invoke-ExcelSql -Folder $tempRoot -Query "select ID, Name from ItemConfig.GameItemConfig where Name like 'Cli%' order by ID desc"
+    Assert-Before -Text $orderedSelect -First "CliTest" -Second "CliInsertedAtRow" -CaseName "order by numeric column descending"
 
     Invoke-ExcelSql -Folder $tempRoot -Query "update ItemConfig.GameItemConfig set Name = 'CliTestUpdated' where ID = 999999" | Out-Null
 

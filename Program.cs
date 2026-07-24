@@ -135,9 +135,9 @@ internal static class Usage
         Console.WriteLine("示例：");
         Console.WriteLine("  ExcelSqlCli -d C:\\Data -q \"show tables\"");
         Console.WriteLine("  ExcelSqlCli -d C:\\Data -q \"describe Users\"");
-        Console.WriteLine("  ExcelSqlCli -d C:\\Data -q \"select * from Users where Name = 'Tom'\"");
+        Console.WriteLine("  ExcelSqlCli -d C:\\Data -q \"select * from Users where Name like 'Tom%' order by Id desc\"");
         Console.WriteLine("  ExcelSqlCli -d C:\\Data -q \"select a.Id, b.Name from A a join B b on a.Id = b.Id\"");
-        Console.WriteLine("  ExcelSqlCli -d C:\\Data -q \"insert into Users (Id, Name) values (1, 'Tom')\"");
+        Console.WriteLine("  ExcelSqlCli -d C:\\Data -q \"insert into Users (Id, Name) values (1, 'Tom') at row 4\"");
         Console.WriteLine("  ExcelSqlCli -d C:\\Data -q \"update Users set Name = 'Jerry' where Id = 1\"");
         Console.WriteLine("  ExcelSqlCli -d C:\\Data -q \"delete from Users where Id = 1\"");
     }
@@ -149,9 +149,16 @@ internal sealed record TableRef(string Name, string Alias);
 
 internal sealed record JoinSpec(TableRef Table, string LeftColumn, string RightColumn);
 
-internal sealed record SelectCommand(TableRef From, IReadOnlyList<JoinSpec> Joins, IReadOnlyList<string> Columns, Filter? Where) : SqlCommand;
+internal sealed record SelectCommand(
+    TableRef From,
+    IReadOnlyList<JoinSpec> Joins,
+    IReadOnlyList<string> Columns,
+    Filter? Where,
+    IReadOnlyList<OrderBy> OrderBy) : SqlCommand;
 
-internal sealed record InsertCommand(string TableName, IReadOnlyDictionary<string, string> Values) : SqlCommand;
+internal sealed record OrderBy(string Column, bool Descending);
+
+internal sealed record InsertCommand(string TableName, IReadOnlyDictionary<string, string> Values, int? TargetRowNumber) : SqlCommand;
 
 internal sealed record UpdateCommand(string TableName, IReadOnlyDictionary<string, string> Values, Filter? Where) : SqlCommand;
 
@@ -172,6 +179,7 @@ internal sealed record Filter(string Column, string Operator, string Value)
         {
             "=" => string.Equals(actual, Value, StringComparison.OrdinalIgnoreCase),
             "!=" or "<>" => !string.Equals(actual, Value, StringComparison.OrdinalIgnoreCase),
+            "LIKE" => MatchesLike(actual, Value),
             ">" => compare > 0,
             ">=" => compare >= 0,
             "<" => compare < 0,
@@ -180,7 +188,14 @@ internal sealed record Filter(string Column, string Operator, string Value)
         };
     }
 
-    private static int CompareValues(string left, string right)
+    private static bool MatchesLike(string actual, string pattern)
+    {
+        // 先转义普通文本，只将 SQL 的 % 和 _ 通配符转换为正则，避免模式内容意外改变匹配语义。
+        var regexPattern = "^" + Regex.Escape(pattern).Replace("%", ".*").Replace("_", ".") + "$";
+        return Regex.IsMatch(actual, regexPattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    }
+
+    internal static int CompareValues(string left, string right)
     {
         if (decimal.TryParse(left, NumberStyles.Any, CultureInfo.InvariantCulture, out var leftNumber)
             && decimal.TryParse(right, NumberStyles.Any, CultureInfo.InvariantCulture, out var rightNumber))
@@ -218,7 +233,8 @@ internal static partial class SqlParser
                 from,
                 joins,
                 columns,
-                ParseWhere(selectMatch.Groups["where"].Value));
+                ParseWhere(selectMatch.Groups["where"].Value),
+                ParseOrderBy(selectMatch.Groups["orderBy"].Value));
         }
 
         if (InsertRegex().Match(sql) is { Success: true } insertMatch)
@@ -230,7 +246,13 @@ internal static partial class SqlParser
                 throw new InvalidOperationException("INSERT 的字段数量和值数量不一致。");
             }
 
-            return new InsertCommand(insertMatch.Groups["table"].Value.Trim(), columns.Zip(values, (key, value) => new { key, value }).ToDictionary(x => x.key, x => x.value, StringComparer.OrdinalIgnoreCase));
+            int? targetRowNumber = insertMatch.Groups["row"].Success
+                ? ParsePositiveInteger(insertMatch.Groups["row"].Value, "INSERT AT ROW")
+                : null;
+            return new InsertCommand(
+                insertMatch.Groups["table"].Value.Trim(),
+                columns.Zip(values, (key, value) => new { key, value }).ToDictionary(x => x.key, x => x.value, StringComparer.OrdinalIgnoreCase),
+                targetRowNumber);
         }
 
         if (UpdateRegex().Match(sql) is { Success: true } updateMatch)
@@ -289,6 +311,16 @@ internal static partial class SqlParser
             .ToDictionary(x => x.Key, x => x.Value, StringComparer.OrdinalIgnoreCase);
     }
 
+    private static int ParsePositiveInteger(string value, string clause)
+    {
+        if (!int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var number) || number < 1)
+        {
+            throw new InvalidOperationException($"{clause} 必须指定大于等于 1 的行号。");
+        }
+
+        return number;
+    }
+
     private static Filter? ParseWhere(string text)
     {
         if (string.IsNullOrWhiteSpace(text))
@@ -302,7 +334,27 @@ internal static partial class SqlParser
             throw new InvalidOperationException("WHERE 目前仅支持单个条件，例如：where Id = 1。");
         }
 
-        return new Filter(UnquoteIdentifier(match.Groups["column"].Value), match.Groups["operator"].Value, Unquote(match.Groups["value"].Value.Trim()));
+        return new Filter(
+            UnquoteIdentifier(match.Groups["column"].Value),
+            match.Groups["operator"].Value.ToUpperInvariant(),
+            Unquote(match.Groups["value"].Value.Trim()));
+    }
+
+    private static IReadOnlyList<OrderBy> ParseOrderBy(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return Array.Empty<OrderBy>();
+        }
+
+        return SplitCsv(text)
+            .Select(part => OrderByRegex().Match(part))
+            .Select(match => match.Success
+                ? new OrderBy(
+                    UnquoteIdentifier(match.Groups["column"].Value),
+                    string.Equals(match.Groups["direction"].Value, "DESC", StringComparison.OrdinalIgnoreCase))
+                : throw new InvalidOperationException($"无法识别 ORDER BY 片段：{match.Value}"))
+            .ToList();
     }
 
     private static IReadOnlyList<string> SplitCsv(string text)
@@ -366,7 +418,7 @@ internal static partial class SqlParser
         return trimmed;
     }
 
-    [GeneratedRegex(@"^select\s+(?<columns>.+?)\s+from\s+(?<from>.+?)(?:\s+where\s+(?<where>.+))?$", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^select\s+(?<columns>.+?)\s+from\s+(?<from>.+?)(?:\s+where\s+(?<where>.+?))?(?:\s+order\s+by\s+(?<orderBy>.+))?$", RegexOptions.IgnoreCase)]
     private static partial Regex SelectRegex();
 
     [GeneratedRegex(@"\s+join\s+(?<table>[\w. -]+(?:\s+(?:as\s+)?\w+)?)\s+on\s+(?<left>[\w. -]+)\s*=\s*(?<right>[\w. -]+)", RegexOptions.IgnoreCase)]
@@ -379,7 +431,7 @@ internal static partial class SqlParser
     [GeneratedRegex(@"^describe\s+(?<table>.+)$", RegexOptions.IgnoreCase)]
     private static partial Regex DescribeRegex();
 
-    [GeneratedRegex(@"^insert\s+into\s+(?<table>.+?)\s*\((?<columns>[^()]*)\)\s*values\s*\((?<values>.+?)\)$", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^insert\s+into\s+(?<table>.+?)\s*\((?<columns>[^()]*)\)\s*values\s*\((?<values>.+?)\)(?:\s+at\s+row\s+(?<row>\S+))?$", RegexOptions.IgnoreCase)]
     private static partial Regex InsertRegex();
 
     [GeneratedRegex(@"^update\s+(?<table>.+?)\s+set\s+(?<set>.+?)(?:\s+where\s+(?<where>.+))?$", RegexOptions.IgnoreCase)]
@@ -392,8 +444,11 @@ internal static partial class SqlParser
     private static partial Regex AssignmentRegex();
 
     // 列名由比较运算符划定边界，允许 [系统/玩法 ID] 这类 Excel 特殊表头。
-    [GeneratedRegex(@"^(?<column>.+?)\s*(?<operator>!=|<>|>=|<=|=|>|<)\s*(?<value>.+)$", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^(?<column>.+?)\s*(?<operator>LIKE|!=|<>|>=|<=|=|>|<)\s*(?<value>.+)$", RegexOptions.IgnoreCase)]
     private static partial Regex WhereRegex();
+
+    [GeneratedRegex(@"^(?<column>.+?)(?:\s+(?<direction>ASC|DESC))?\s*$", RegexOptions.IgnoreCase)]
+    private static partial Regex OrderByRegex();
 }
 
 internal sealed class ExcelDatabase
@@ -440,11 +495,36 @@ internal sealed class ExcelDatabase
         }
 
         var selectedRows = joinedRows.Where(row => command.Where?.Matches(row) ?? true).ToList();
+        if (command.OrderBy.Count > 0)
+        {
+            selectedRows.Sort((left, right) => CompareRows(left, right, command.OrderBy));
+        }
+
         var columns = command.Columns.Count == 1 && command.Columns[0] == "*"
             ? allColumns
             : command.Columns;
 
         return ExecutionResult.Query(columns, selectedRows.Select(row => columns.ToDictionary(column => column, column => RowValueResolver.Get(row, column), StringComparer.OrdinalIgnoreCase)).ToList());
+    }
+
+    private static int CompareRows(
+        IReadOnlyDictionary<string, string> left,
+        IReadOnlyDictionary<string, string> right,
+        IReadOnlyList<OrderBy> orderBy)
+    {
+        // 多字段排序按 SQL 声明顺序比较，前一字段相等时才使用后一字段作为次级排序键。
+        foreach (var order in orderBy)
+        {
+            var comparison = Filter.CompareValues(
+                RowValueResolver.Get(left, order.Column),
+                RowValueResolver.Get(right, order.Column));
+            if (comparison != 0)
+            {
+                return order.Descending ? -comparison : comparison;
+            }
+        }
+
+        return 0;
     }
 
     private ExecutionResult ShowTables()
@@ -534,16 +614,68 @@ internal sealed class ExcelDatabase
         using var package = OpenWorkbook(table.Path, FileAccess.ReadWrite);
         var sheet = package.Workbook.GetSheetAt(table.SheetIndex);
         var rows = ReadRows(sheet);
-        var row = sheet.CreateRow(sheet.LastRowNum + 1);
+        var appendRowIndex = sheet.LastRowNum + 1;
+        var targetRowIndex = command.TargetRowNumber.HasValue
+            ? command.TargetRowNumber.Value - 1
+            : appendRowIndex;
+
+        if (targetRowIndex < readOptions.DataStartRowIndex)
+        {
+            throw new InvalidOperationException($"插入行不能早于数据起始行 {readOptions.DataStartRowNumber}。");
+        }
+
+        if (targetRowIndex > appendRowIndex)
+        {
+            throw new InvalidOperationException($"插入行不能晚于当前可追加行 {appendRowIndex + 1}。");
+        }
+
+        if (targetRowIndex < appendRowIndex)
+        {
+            // 先整体下移，避免覆盖目标行及其样式、公式和批注。
+            sheet.ShiftRows(targetRowIndex, sheet.LastRowNum, 1, true, false);
+        }
+
+        var row = sheet.CreateRow(targetRowIndex);
 
         foreach (var pair in command.Values)
         {
             var columnIndex = rows.GetColumnIndex(pair.Key);
-            row.CreateCell(columnIndex).SetCellValue(pair.Value);
+            var cell = row.CreateCell(columnIndex);
+            ApplyColumnStyle(sheet, cell, targetRowIndex, columnIndex);
+            cell.SetCellValue(pair.Value);
         }
 
         package.Save();
         return ExecutionResult.Affected(1);
+    }
+
+    private void ApplyColumnStyle(ISheet sheet, ICell targetCell, int targetRowIndex, int columnIndex)
+    {
+        // 指定位置插入后，原目标行已下移到下一行，优先复用它可保持该列的对齐等格式；
+        // 末尾追加时则会自然回退到上方最近的数据行，避免为每次插入创建重复样式。
+        for (var distance = 1; distance <= sheet.LastRowNum - readOptions.DataStartRowIndex + 1; distance++)
+        {
+            var lowerRowIndex = targetRowIndex + distance;
+            if (lowerRowIndex <= sheet.LastRowNum
+                && sheet.GetRow(lowerRowIndex)?.GetCell(columnIndex) is { } lowerCell)
+            {
+                targetCell.CellStyle = lowerCell.CellStyle;
+                return;
+            }
+
+            var upperRowIndex = targetRowIndex - distance;
+            if (upperRowIndex >= readOptions.DataStartRowIndex
+                && sheet.GetRow(upperRowIndex)?.GetCell(columnIndex) is { } upperCell)
+            {
+                targetCell.CellStyle = upperCell.CellStyle;
+                return;
+            }
+        }
+
+        if (sheet.GetRow(readOptions.HeaderRowIndex)?.GetCell(columnIndex) is { } headerCell)
+        {
+            targetCell.CellStyle = headerCell.CellStyle;
+        }
     }
 
     private ExecutionResult Update(ExcelTable table, UpdateCommand command)
